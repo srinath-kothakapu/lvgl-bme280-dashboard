@@ -31,3 +31,24 @@ jobs:
         with:
           name: screenshots-and-log
           path: shots/
+
+  coverage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages
+        run: |
+          sudo apt-get update && sudo apt-get install -y libsdl2-dev ninja-build
+          pip install gcovr
+
+      - name: Build with gcov, run tests, make report (fails below 90 % lines)
+        run: ./tools/coverage.sh
+
+      - name: Show summary on the run page
+        run: cat coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage/

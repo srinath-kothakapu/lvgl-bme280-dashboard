@@ -41,16 +41,35 @@ This works because the function is monotonic.
 
 ## Tests
 
+The driver tests use [Unity](https://github.com/ThrowTheSwitch/Unity) (19 tests). The full app is checked by a Python script that runs the headless build and reads its CSV log.
+
 | | |
 |---|---|
 | Datasheet example | 25.08 °C and 100653 Pa, exact match |
 | Integer vs. float formulas | worst case 0.007 °C, 0.49 Pa, 0.006 %RH |
 | Driver against the simulated chip | 5 cases from −10 to 60 °C |
-| Error cases | no chip, wrong chip ID (BMP280), bus error, stuck in measuring |
+| Error cases | no chip, wrong chip ID (BMP280), failed read or write of each register the driver uses, stuck in measuring |
 | Full app, headless | interval holds within 3 ms; alarm turns on above 30 °C and stays on |
 
 The requirements are listed in [docs/requirements.md](docs/requirements.md), and each one is linked to its test.
-CI builds everything and runs all tests on every push. It also saves the screenshots and the CSV log as an artifact.
+The `linux` job in CI builds everything and runs all tests on every push. It also keeps the screenshots and the CSV log as an artifact.
+
+### Coverage
+
+The `coverage` job in CI builds everything with gcov, runs all tests and makes a report with gcovr. The summary shows on the run page, and the full HTML report is uploaded as an artifact. The job fails if line coverage drops below 90 %. Only my own code in `src/` is measured, not LVGL, FreeRTOS or Unity.
+
+| | Lines | Branches |
+|---|---|---|
+| BME280 driver (`bme280.c`) | 100 % | 100 % |
+| Whole project | 93.5 % | 74.5 % |
+
+Most of what isn't covered is in `main.c` (argument errors) and in the settings screen callbacks, which only run when someone moves a slider. Touch input isn't simulated in the tests yet.
+
+To make the report locally (needs `pip install gcovr`):
+
+```
+./tools/coverage.sh        # report in coverage/index.html
+```
 
 ## Build and run
 

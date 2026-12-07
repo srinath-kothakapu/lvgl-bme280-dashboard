@@ -2,3 +2,5 @@ build/
 shots/
 *.ppm
 .vscode/
+build-cov/
+coverage/
