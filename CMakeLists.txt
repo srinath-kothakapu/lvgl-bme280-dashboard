@@ -35,6 +35,23 @@ FetchContent_MakeAvailable(lvgl)
 target_include_directories(lvgl PUBLIC ${SDL2_INCLUDE_DIRS})
 target_link_libraries(lvgl PUBLIC ${SDL2_LINK_LIBRARIES})
 
+# --- Unity, for the C unit tests --------------------------------------------
+FetchContent_Declare(unity
+  GIT_REPOSITORY https://github.com/ThrowTheSwitch/Unity.git
+  GIT_TAG        v2.6.1
+  GIT_SHALLOW    TRUE)
+FetchContent_MakeAvailable(unity)
+target_compile_definitions(unity PUBLIC UNITY_INCLUDE_DOUBLE)
+
+# --- coverage (gcov) ---------------------------------------------------------
+# Set after the dependencies on purpose, so only my own code is instrumented,
+# not LVGL, FreeRTOS or Unity.
+option(ENABLE_COVERAGE "Build with gcov flags for a coverage report" OFF)
+if(ENABLE_COVERAGE)
+  add_compile_options(--coverage -O0)
+  add_link_options(--coverage)
+endif()
+
 # --- sensor driver, no OS, no LVGL (this part goes onto the MCU unchanged) ---
 add_library(bme280 STATIC src/sensor/bme280.c src/sensor/bme280_sim.c)
 target_include_directories(bme280 PUBLIC src/sensor)
@@ -68,7 +85,7 @@ endforeach()
 # --- tests --------------------------------------------------------------------
 enable_testing()
 add_executable(test_bme280 tests/test_bme280.c)
-target_link_libraries(test_bme280 PRIVATE bme280 m)
+target_link_libraries(test_bme280 PRIVATE bme280 unity m)
 target_compile_options(test_bme280 PRIVATE -Wall -Wextra -Werror)
 add_test(NAME bme280_driver COMMAND test_bme280)
 

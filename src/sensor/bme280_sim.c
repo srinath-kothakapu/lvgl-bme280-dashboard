@@ -38,6 +38,7 @@ static void load_calib(bme280_sim_t *s)
 void bme280_sim_init(bme280_sim_t *s)
 {
     memset(s, 0, sizeof *s);
+    s->fail_reg = -1;
     s->regs[BME280_REG_ID] = BME280_CHIP_ID;
     load_calib(s);
     bme280_sim_set_env(s, 22.0, 45.0, 101325.0);
@@ -109,6 +110,7 @@ int bme280_sim_read(void *ctx, uint8_t reg, uint8_t *buf, size_t len)
     bme280_sim_t *s = ctx;
     if (s->absent) return -1;
     if (s->fail_next > 0) { s->fail_next--; return -1; }
+    if (s->fail_reg == reg) return -1;
 
     for (size_t i = 0; i < len; i++) {
         uint8_t r = (uint8_t)(reg + i);
@@ -127,6 +129,7 @@ int bme280_sim_write(void *ctx, uint8_t reg, uint8_t val)
     bme280_sim_t *s = ctx;
     if (s->absent) return -1;
     if (s->fail_next > 0) { s->fail_next--; return -1; }
+    if (s->fail_reg == reg) return -1;
 
     switch (reg) {
     case BME280_REG_RESET:

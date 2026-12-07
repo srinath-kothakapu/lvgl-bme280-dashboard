@@ -23,6 +23,7 @@ typedef struct {
     int fail_next;       /* next N bus accesses fail (to test error paths) */
     bool absent;         /* no chip on the bus at all */
     bool stuck_busy;     /* status never leaves "measuring" */
+    int fail_reg;        /* any access to this register fails, -1 = off */
 } bme280_sim_t;
 
 void bme280_sim_init(bme280_sim_t *sim);

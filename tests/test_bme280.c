@@ -1,23 +1,14 @@
 /*
- * Tests for the BME280 driver. Runs on the PC, no hardware.
+ * Unit tests for the BME280 driver, using the Unity test framework.
+ * Runs on the PC, no hardware.
  *
- * 1. the integer compensation against the worked example in the datasheet
- * 2. the integer compensation against the floating point formulas from the
- *    datasheet, over the whole useful range
- * 3. the full driver (init + forced read) against the simulated chip
- * 4. the error paths
- *
- * Each test names the requirement in docs/requirements.md it covers.
+ * Each test name starts with the requirement in docs/requirements.md it covers.
  */
 #include <stdio.h>
 #include <math.h>
+#include "unity.h"
 #include "bme280.h"
 #include "bme280_sim.h"
-
-static int failures, checks;
-
-#define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; \
-    printf("  FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 static const bme280_calib_t cal = {
     .T1 = 27504, .T2 = 26435, .T3 = -1000,
@@ -25,6 +16,21 @@ static const bme280_calib_t cal = {
     .P6 = -7, .P7 = 15500, .P8 = -14600, .P9 = 6000,
     .H1 = 75, .H2 = 362, .H3 = 0, .H4 = 324, .H5 = 0, .H6 = 30,
 };
+
+static bme280_sim_t sim;
+static bme280_dev_t dev;
+
+static void no_delay(uint32_t ms) { (void)ms; }
+
+/* fresh simulated chip and driver before every test */
+void setUp(void)
+{
+    bme280_sim_init(&sim);
+    dev = (bme280_dev_t){ .read = bme280_sim_read, .write = bme280_sim_write,
+                          .delay_ms = no_delay, .ctx = &sim };
+}
+
+void tearDown(void) { }
 
 /* ---- floating point versions, copied from the datasheet, only used here ---- */
 static double ref_temp(int32_t adc_T, int32_t *t_fine)
@@ -62,139 +68,222 @@ static double ref_hum(int32_t adc_H, int32_t t_fine)
     return h;
 }
 
-/* R1: datasheet worked example (BMP280 datasheet 3.12, same T/P formulas) */
-static void test_datasheet_example(void)
-{
-    printf("datasheet example (R1)\n");
-    int32_t t_fine;
-    int32_t t = bme280_comp_temp(&cal, 519888, &t_fine);
-    CHECK(t == 2508, "T = %d, expected 2508", t);
-    CHECK(t_fine == 128422, "t_fine = %d, expected 128422", t_fine);
+/* --- R1: worked example from the BMP280 datasheet (3.12), same T/P formulas --- */
 
-    double p = bme280_comp_press(&cal, 415148, t_fine) / 256.0;
-    CHECK(fabs(p - 100653.27) < 0.5, "p = %.2f Pa, expected 100653.27", p);
+void test_R1_temperature_matches_datasheet_example(void)
+{
+    int32_t t_fine;
+    TEST_ASSERT_EQUAL_INT32(2508, bme280_comp_temp(&cal, 519888, &t_fine));
+    TEST_ASSERT_EQUAL_INT32(128422, t_fine);
 }
 
-/* R2: integer maths matches the float reference over the whole range */
-static void test_int_vs_float(void)
+void test_R1_pressure_matches_datasheet_example(void)
 {
-    printf("integer vs float formulas (R2)\n");
+    double p = bme280_comp_press(&cal, 415148, 128422) / 256.0;
+    TEST_ASSERT_DOUBLE_WITHIN(0.5, 100653.27, p);
+}
+
+/* --- R2: integer maths matches the float reference over the useful range --- */
+
+void test_R2_integer_matches_float_formulas(void)
+{
     double worst_t = 0, worst_p = 0, worst_h = 0;
 
     for (int32_t adc_T = 400000; adc_T <= 600000; adc_T += 997) {
         int32_t tf_i, tf_d;
         double ti = bme280_comp_temp(&cal, adc_T, &tf_i) / 100.0;
-        double td = ref_temp(adc_T, &tf_d);
-        if (fabs(ti - td) > worst_t) worst_t = fabs(ti - td);
+        worst_t = fmax(worst_t, fabs(ti - ref_temp(adc_T, &tf_d)));
 
         for (int32_t adc_P = 250000; adc_P <= 500000; adc_P += 12345) {
-            double pi = bme280_comp_press(&cal, adc_P, tf_i) / 256.0;
             double pd = ref_press(adc_P, tf_d);
-            if (pd > 30000 && pd < 110000 && fabs(pi - pd) > worst_p) worst_p = fabs(pi - pd);
+            if (pd > 30000 && pd < 110000)
+                worst_p = fmax(worst_p, fabs(bme280_comp_press(&cal, adc_P, tf_i) / 256.0 - pd));
         }
-        for (int32_t adc_H = 20000; adc_H <= 40000; adc_H += 503) {
-            double hi = bme280_comp_hum(&cal, adc_H, tf_i) / 1024.0;
-            double hd = ref_hum(adc_H, tf_d);
-            if (fabs(hi - hd) > worst_h) worst_h = fabs(hi - hd);
-        }
+        for (int32_t adc_H = 20000; adc_H <= 40000; adc_H += 503)
+            worst_h = fmax(worst_h, fabs(bme280_comp_hum(&cal, adc_H, tf_i) / 1024.0 - ref_hum(adc_H, tf_d)));
     }
-    printf("  worst difference: T %.3f degC, p %.2f Pa, H %.3f %%RH\n", worst_t, worst_p, worst_h);
-    CHECK(worst_t <= 0.01, "temperature differs by %.3f", worst_t);
-    CHECK(worst_p <= 2.0, "pressure differs by %.2f Pa", worst_p);
-    CHECK(worst_h <= 0.1, "humidity differs by %.3f", worst_h);
+
+    char msg[96];
+    snprintf(msg, sizeof msg, "worst difference: T %.3f degC, p %.2f Pa, H %.3f %%RH", worst_t, worst_p, worst_h);
+    TEST_MESSAGE(msg);
+    TEST_ASSERT_DOUBLE_WITHIN(0.01, 0.0, worst_t);
+    TEST_ASSERT_DOUBLE_WITHIN(2.0, 0.0, worst_p);
+    TEST_ASSERT_DOUBLE_WITHIN(0.1, 0.0, worst_h);
 }
 
-/* R3: calibration bytes from the chip are unpacked correctly (H4/H5 share 0xE5) */
-static void test_parse_calib(void)
+void test_R2_humidity_is_clamped_to_0_and_100(void)
 {
-    printf("calibration parsing (R3)\n");
-    bme280_sim_t sim;
-    bme280_sim_init(&sim);
+    int32_t t_fine;
+    bme280_comp_temp(&cal, 519888, &t_fine);
+    TEST_ASSERT_EQUAL_UINT32(0, bme280_comp_hum(&cal, 0, t_fine));
+    TEST_ASSERT_EQUAL_UINT32(100 * 1024, bme280_comp_hum(&cal, 0xFFFF, t_fine));
+}
+
+void test_R2_pressure_returns_0_instead_of_dividing_by_zero(void)
+{
+    bme280_calib_t c = cal;
+    c.P1 = 0;
+    TEST_ASSERT_EQUAL_UINT32(0, bme280_comp_press(&c, 415148, 128422));
+}
+
+/* --- R3: calibration bytes are unpacked correctly (H4/H5 share 0xE5) --- */
+
+void test_R3_calibration_parsed_from_registers(void)
+{
     bme280_calib_t got;
     bme280_parse_calib(&sim.regs[BME280_REG_CALIB00], &sim.regs[BME280_REG_CALIB26], &got);
-#define SAME(f) CHECK(got.f == cal.f, #f " = %d, expected %d", (int)got.f, (int)cal.f)
-    SAME(T1); SAME(T2); SAME(T3);
-    SAME(P1); SAME(P2); SAME(P3); SAME(P4); SAME(P5); SAME(P6); SAME(P7); SAME(P8); SAME(P9);
-    SAME(H1); SAME(H2); SAME(H3); SAME(H4); SAME(H5); SAME(H6);
-#undef SAME
+    TEST_ASSERT_EQUAL_UINT16(cal.T1, got.T1);
+    TEST_ASSERT_EQUAL_INT16(cal.T2, got.T2);
+    TEST_ASSERT_EQUAL_INT16(cal.T3, got.T3);
+    TEST_ASSERT_EQUAL_UINT16(cal.P1, got.P1);
+    TEST_ASSERT_EQUAL_INT16(cal.P2, got.P2);
+    TEST_ASSERT_EQUAL_INT16(cal.P3, got.P3);
+    TEST_ASSERT_EQUAL_INT16(cal.P4, got.P4);
+    TEST_ASSERT_EQUAL_INT16(cal.P5, got.P5);
+    TEST_ASSERT_EQUAL_INT16(cal.P6, got.P6);
+    TEST_ASSERT_EQUAL_INT16(cal.P7, got.P7);
+    TEST_ASSERT_EQUAL_INT16(cal.P8, got.P8);
+    TEST_ASSERT_EQUAL_INT16(cal.P9, got.P9);
+    TEST_ASSERT_EQUAL_UINT8(cal.H1, got.H1);
+    TEST_ASSERT_EQUAL_INT16(cal.H2, got.H2);
+    TEST_ASSERT_EQUAL_UINT8(cal.H3, got.H3);
+    TEST_ASSERT_EQUAL_INT16(cal.H4, got.H4);
+    TEST_ASSERT_EQUAL_INT16(cal.H5, got.H5);
+    TEST_ASSERT_EQUAL_INT8(cal.H6, got.H6);
+}
 
-    /* negative H4/H5 too, those are signed 12 bit */
+void test_R3_negative_H4_H5_are_sign_extended(void)
+{
     uint8_t c2[7] = { 0x6A, 0x01, 0x00, 0xF0, 0x3E, 0xFF, 0x1E };
+    bme280_calib_t got;
     bme280_parse_calib(&sim.regs[BME280_REG_CALIB00], c2, &got);
-    CHECK(got.H4 == -242, "H4 = %d, expected -242", got.H4);
-    CHECK(got.H5 == -13, "H5 = %d, expected -13", got.H5);
+    TEST_ASSERT_EQUAL_INT16(-242, got.H4);
+    TEST_ASSERT_EQUAL_INT16(-13, got.H5);
 }
 
-static void no_delay(uint32_t ms) { (void)ms; }
+/* --- R4: init + forced read through the registers returns what the chip sees --- */
 
-static bme280_dev_t make_dev(bme280_sim_t *sim)
+void test_R4_init_configures_the_chip(void)
 {
-    bme280_dev_t d = { .read = bme280_sim_read, .write = bme280_sim_write,
-                       .delay_ms = no_delay, .ctx = sim };
-    return d;
+    TEST_ASSERT_EQUAL_INT(BME280_OK, bme280_init(&dev));
+    TEST_ASSERT_EQUAL_HEX8(0x01, sim.regs[BME280_REG_CTRL_HUM]);
 }
 
-/* R4: init + forced read through the register interface gives back the set values */
-static void test_driver_roundtrip(void)
+void test_R4_forced_read_returns_what_the_chip_sees(void)
 {
-    printf("driver against simulated chip (R4)\n");
-    bme280_sim_t sim;
-    bme280_sim_init(&sim);
-    bme280_dev_t dev = make_dev(&sim);
-    CHECK(bme280_init(&dev) == BME280_OK, "init failed");
-    CHECK(sim.regs[BME280_REG_CTRL_HUM] == 0x01, "ctrl_hum not set");
-
     const double cases[][3] = {
         { -10.0, 20.0, 95000.0 }, { 0.0, 50.0, 101325.0 }, { 23.45, 41.2, 100800.0 },
         { 35.0, 80.0, 102500.0 }, { 60.0, 10.0, 90000.0 },
     };
+    TEST_ASSERT_EQUAL_INT(BME280_OK, bme280_init(&dev));
+
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         bme280_sim_set_env(&sim, cases[i][0], cases[i][1], cases[i][2]);
         bme280_data_t d;
-        CHECK(bme280_read_forced(&dev, &d) == BME280_OK, "read failed");
-        double t = d.temp_centi_c / 100.0, h = d.hum_q22_10 / 1024.0, p = d.press_q24_8 / 256.0;
-        CHECK(fabs(t - cases[i][0]) <= 0.02, "T %.2f vs %.2f", t, cases[i][0]);
-        CHECK(fabs(h - cases[i][1]) <= 0.1, "H %.2f vs %.2f", h, cases[i][1]);
-        CHECK(fabs(p - cases[i][2]) <= 3.0, "p %.1f vs %.1f", p, cases[i][2]);
+        TEST_ASSERT_EQUAL_INT(BME280_OK, bme280_read_forced(&dev, &d));
+        TEST_ASSERT_DOUBLE_WITHIN(0.02, cases[i][0], d.temp_centi_c / 100.0);
+        TEST_ASSERT_DOUBLE_WITHIN(0.1,  cases[i][1], d.hum_q22_10 / 1024.0);
+        TEST_ASSERT_DOUBLE_WITHIN(3.0,  cases[i][2], d.press_q24_8 / 256.0);
     }
 }
 
-/* R5: errors are reported, not hidden */
-static void test_errors(void)
+void test_R4_read_only_registers_ignore_writes(void)
 {
-    printf("error handling (R5)\n");
-    bme280_sim_t sim;
-    bme280_dev_t dev;
+    TEST_ASSERT_EQUAL_INT(0, bme280_sim_write(&sim, BME280_REG_ID, 0x00));
+    TEST_ASSERT_EQUAL_INT(BME280_OK, bme280_init(&dev));
+}
 
-    bme280_sim_init(&sim);
+/* --- R5: errors are reported, not hidden --- */
+
+void test_R5_missing_chip_is_a_bus_error(void)
+{
     sim.absent = true;
-    dev = make_dev(&sim);
-    CHECK(bme280_init(&dev) == BME280_E_BUS, "missing chip not detected");
+    TEST_ASSERT_EQUAL_INT(BME280_E_BUS, bme280_init(&dev));
+}
 
-    bme280_sim_init(&sim);
-    sim.regs[BME280_REG_ID] = 0x58; /* BMP280 */
-    dev = make_dev(&sim);
-    CHECK(bme280_init(&dev) == BME280_E_ID, "wrong chip id not detected");
+void test_R5_wrong_chip_id_is_rejected(void)
+{
+    sim.regs[BME280_REG_ID] = 0x58; /* BMP280, no humidity */
+    TEST_ASSERT_EQUAL_INT(BME280_E_ID, bme280_init(&dev));
+}
 
-    bme280_sim_init(&sim);
-    dev = make_dev(&sim);
-    CHECK(bme280_init(&dev) == BME280_OK, "init failed");
+void test_R5_failed_reset_write_fails_init(void)
+{
+    sim.fail_reg = BME280_REG_RESET;
+    TEST_ASSERT_EQUAL_INT(BME280_E_BUS, bme280_init(&dev));
+}
+
+void test_R5_failed_config_write_fails_init(void)
+{
+    sim.fail_reg = BME280_REG_CTRL_HUM;
+    TEST_ASSERT_EQUAL_INT(BME280_E_BUS, bme280_init(&dev));
+    setUp();
+    sim.fail_reg = BME280_REG_CONFIG;
+    TEST_ASSERT_EQUAL_INT(BME280_E_BUS, bme280_init(&dev));
+}
+
+void test_R5_failed_calibration_read_fails_init(void)
+{
+    /* the calibration is in two blocks, a failure in either one must fail init */
+    sim.fail_reg = BME280_REG_CALIB00;
+    TEST_ASSERT_EQUAL_INT(BME280_E_BUS, bme280_init(&dev));
+    setUp();
+    sim.fail_reg = BME280_REG_CALIB26;
+    TEST_ASSERT_EQUAL_INT(BME280_E_BUS, bme280_init(&dev));
+}
+
+void test_R5_failed_status_read_fails_init(void)
+{
+    sim.fail_reg = BME280_REG_STATUS;
+    TEST_ASSERT_EQUAL_INT(BME280_E_BUS, bme280_init(&dev));
+}
+
+void test_R5_failed_data_read_is_reported(void)
+{
+    TEST_ASSERT_EQUAL_INT(BME280_OK, bme280_init(&dev));
+    sim.fail_reg = BME280_REG_DATA;
+    bme280_data_t d;
+    TEST_ASSERT_EQUAL_INT(BME280_E_BUS, bme280_read_forced(&dev, &d));
+}
+
+void test_R5_bus_error_is_reported_and_driver_recovers(void)
+{
+    TEST_ASSERT_EQUAL_INT(BME280_OK, bme280_init(&dev));
     bme280_data_t d;
     sim.fail_next = 1;
-    CHECK(bme280_read_forced(&dev, &d) == BME280_E_BUS, "bus error not reported");
-    CHECK(bme280_read_forced(&dev, &d) == BME280_OK, "did not recover after bus error");
+    TEST_ASSERT_EQUAL_INT(BME280_E_BUS, bme280_read_forced(&dev, &d));
+    TEST_ASSERT_EQUAL_INT(BME280_OK, bme280_read_forced(&dev, &d));
+}
 
+void test_R5_chip_stuck_in_measuring_times_out(void)
+{
+    TEST_ASSERT_EQUAL_INT(BME280_OK, bme280_init(&dev));
     sim.stuck_busy = true;
-    CHECK(bme280_read_forced(&dev, &d) == BME280_E_TIMEOUT, "stuck chip not detected");
+    bme280_data_t d;
+    TEST_ASSERT_EQUAL_INT(BME280_E_TIMEOUT, bme280_read_forced(&dev, &d));
 }
 
 int main(void)
 {
-    test_datasheet_example();
-    test_int_vs_float();
-    test_parse_calib();
-    test_driver_roundtrip();
-    test_errors();
-    printf("\n%d checks, %d failed\n", checks, failures);
-    return failures ? 1 : 0;
+    UNITY_BEGIN();
+    RUN_TEST(test_R1_temperature_matches_datasheet_example);
+    RUN_TEST(test_R1_pressure_matches_datasheet_example);
+    RUN_TEST(test_R2_integer_matches_float_formulas);
+    RUN_TEST(test_R2_humidity_is_clamped_to_0_and_100);
+    RUN_TEST(test_R2_pressure_returns_0_instead_of_dividing_by_zero);
+    RUN_TEST(test_R3_calibration_parsed_from_registers);
+    RUN_TEST(test_R3_negative_H4_H5_are_sign_extended);
+    RUN_TEST(test_R4_init_configures_the_chip);
+    RUN_TEST(test_R4_forced_read_returns_what_the_chip_sees);
+    RUN_TEST(test_R4_read_only_registers_ignore_writes);
+    RUN_TEST(test_R5_missing_chip_is_a_bus_error);
+    RUN_TEST(test_R5_wrong_chip_id_is_rejected);
+    RUN_TEST(test_R5_failed_reset_write_fails_init);
+    RUN_TEST(test_R5_failed_config_write_fails_init);
+    RUN_TEST(test_R5_failed_calibration_read_fails_init);
+    RUN_TEST(test_R5_failed_status_read_fails_init);
+    RUN_TEST(test_R5_failed_data_read_is_reported);
+    RUN_TEST(test_R5_bus_error_is_reported_and_driver_recovers);
+    RUN_TEST(test_R5_chip_stuck_in_measuring_times_out);
+    return UNITY_END();
 }
